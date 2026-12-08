@@ -1,0 +1,42 @@
+{
+  "$schema": "https://raw.githubusercontent.com/AFAlimru/ModMenuBE/main/schema/modmenu.schema.json",
+  "description": "Local visual overrides for other players only. Your skin cannot be overridden.",
+  "badges": [
+    "client"
+  ],
+  "config": {
+    "files": [
+      {
+        "path": "config/config.json",
+        "title": "Player Skin Override",
+        "restartRequired": false,
+        "listedOnly": true,
+        "sections": [
+          {
+            "title": "Remote players only",
+            "options": [
+              {
+                "key": "enabled",
+                "label": "Override other players"
+              },
+              {
+                "key": "armModel",
+                "label": "Arm model",
+                "choices": [
+                  {
+                    "value": "classic",
+                    "label": "Classic (wide)"
+                  },
+                  {
+                    "value": "slim",
+                    "label": "Slim"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

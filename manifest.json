@@ -1,1 +1,1 @@
-{"name":"${modName}","entry":"${modFile}","version":"0.1.0","type":"native","platform":"${modPlatform}"}
+{"name":"${modName}","entry":"${modFile}","version":"0.2.0","type":"native","platform":"${modPlatform}"}
