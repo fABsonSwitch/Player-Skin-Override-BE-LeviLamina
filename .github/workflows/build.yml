@@ -1,0 +1,46 @@
+name: Build experimental Windows client
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: player-skin-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  client:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: xmake-io/github-action-setup-xmake@v1
+      - uses: ZhongRuoyu/setup-llvm@v0
+        with:
+          llvm-version: 22
+      - run: xmake repo -u
+      - run: xmake f -a x64 -m release -p windows --target_type=client -y
+      - run: xmake -v -y
+      - name: Verify and package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dlls = @(Get-ChildItem bin -Recurse -File -Filter PlayerSkinOverride.dll)
+          if ($dlls.Count -ne 1) { throw 'Expected exactly one compiled mod DLL' }
+          $mod = $dlls[0].Directory.FullName
+          $manifest = Join-Path $mod 'manifest.json'
+          if (!(Test-Path $manifest)) { throw 'Missing manifest' }
+          $m = Get-Content $manifest -Raw | ConvertFrom-Json
+          if ($m.entry -ne $dlls[0].Name) { throw 'Manifest entry mismatch' }
+          $b = [IO.File]::ReadAllBytes($dlls[0].FullName)
+          if ($b.Length -lt 256 -or $b[0] -ne 77 -or $b[1] -ne 90) { throw 'Not a PE binary' }
+          $off = [BitConverter]::ToInt32($b, 60)
+          if ($off -lt 64 -or $off + 24 -ge $b.Length -or [BitConverter]::ToUInt32($b,$off) -ne 0x4550 -or [BitConverter]::ToUInt16($b,$off+4) -ne 0x8664 -or (([BitConverter]::ToUInt16($b,$off+22) -band 0x2000) -eq 0)) { throw 'Not an x64 DLL' }
+          New-Item -ItemType Directory -Force dist/stage/PlayerSkinOverride/skins | Out-Null
+          Copy-Item (Join-Path $mod '*') dist/stage/PlayerSkinOverride -Recurse -Force
+          Copy-Item skins/README.txt dist/stage/PlayerSkinOverride/skins/
+          Compress-Archive -Path dist/stage/PlayerSkinOverride -DestinationPath dist/PlayerSkinOverride-v0.1.0-EXPERIMENTAL.zip -Force
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PlayerSkinOverride-v0.1.0-EXPERIMENTAL
+          path: dist/PlayerSkinOverride-v0.1.0-EXPERIMENTAL.zip
+          if-no-files-found: error

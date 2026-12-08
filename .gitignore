@@ -1,0 +1,6 @@
+/.xmake/
+/build/
+/bin/
+/dist/
+/skins/*.png
+**/playerskin.png
