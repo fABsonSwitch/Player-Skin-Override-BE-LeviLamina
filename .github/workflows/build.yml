@@ -14,6 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/remote_policy.cpp -o /tmp/remote-policy && /tmp/remote-policy
+      - run: g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/refresh_policy.cpp -o /tmp/refresh-policy && /tmp/refresh-policy
   client:
     needs: policy-tests
     runs-on: windows-latest
@@ -45,9 +46,9 @@ jobs:
           Copy-Item (Join-Path $mod '*') dist/stage/PlayerSkinOverride -Recurse -Force
           Copy-Item skins/README.txt dist/stage/PlayerSkinOverride/skins/
           Copy-Item modmenu.json dist/stage/PlayerSkinOverride/
-          Compress-Archive -Path dist/stage/PlayerSkinOverride -DestinationPath dist/PlayerSkinOverride-v0.2.0-EXPERIMENTAL.zip -Force
+          Compress-Archive -Path dist/stage/PlayerSkinOverride -DestinationPath dist/PlayerSkinOverride-v0.3.0-EXPERIMENTAL.zip -Force
       - uses: actions/upload-artifact@v7
         with:
-          name: PlayerSkinOverride-v0.2.0-EXPERIMENTAL
-          path: dist/PlayerSkinOverride-v0.2.0-EXPERIMENTAL.zip
+          name: PlayerSkinOverride-v0.3.0-EXPERIMENTAL
+          path: dist/PlayerSkinOverride-v0.3.0-EXPERIMENTAL.zip
           if-no-files-found: error

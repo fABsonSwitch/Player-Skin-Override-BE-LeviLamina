@@ -1,5 +1,7 @@
 #include "ll/api/memory/Hook.h"
 #include "remote_policy.h"
+#include "refresh_policy.h"
+#include "mc/world/actor/player/SerializedSkinImpl.h"
 #include "mc/client/multiplayer/ClientLevel.h"
 #include "mc/world/actor/player/PlayerListEntry.h"
 #include "mc/platform/UUID.h"
@@ -38,6 +40,8 @@ bool configuredEnabled=true,slim=false;
 std::mutex refreshMutex;
 ClientLevel* previousLevel=nullptr;
 struct Seen {Player const* address;std::string revision;};
+std::mutex appliedMutex;
+std::unordered_map<mce::UUID,Seen> applied;
 std::unordered_map<mce::UUID,Seen> seen;
 Clock::time_point nextRefresh{};
 std::filesystem::file_time_type stamp{};
@@ -90,7 +94,7 @@ Snapshot getSkin() {
     std::lock_guard lock(cacheMutex);
     auto now=Clock::now();
     if(now<nextCheck)return snapshotLocked();
-    nextCheck=now+std::chrono::seconds(1);
+    nextCheck=now+std::chrono::milliseconds(250);
     readConfig();
     std::error_code ec;
     auto size=std::filesystem::file_size(skinPath,ec);
@@ -108,37 +112,72 @@ Snapshot getSkin() {
     }
     return snapshotLocked();
 }
+// Never mutate the received skin or animation component. Compatible standard
+// geometry and animation metadata are copied into a new client-only skin.
+constexpr std::string_view overridePrefix="PlayerSkinOverride_";
+bool ours(SerializedSkinRef const& skin){
+    return skin.mSkinImpl&&skin.mSkinImpl->mObject.mId.get().starts_with(overridePrefix);
+}
+std::unique_ptr<SerializedSkinRef> makeOverride(Snapshot const& snap,Player& player,SerializedSkinRef const& original){
+    if(!original.mSkinImpl||ours(original))return {};
+    auto const& s=original.mSkinImpl->mObject;
+    auto const arm=snap.slim?SharedTypes::persona::ArmSizeType::Slim:SharedTypes::persona::ArmSizeType::Wide;
+    auto const standard=snap.slim?"geometry.humanoid.customSlim":"geometry.humanoid.custom";
+    bool compatible=!s.mIsPersona&&s.mArmSizeType==arm&&s.mDefaultGeometryName.get()==standard;
+    auto patch=compatible?s.mResourcePatch.get():std::string(snap.slim?R"({"geometry":{"default":"geometry.humanoid.customSlim"}})":R"({"geometry":{"default":"geometry.humanoid.custom"}})");
+    Json::Value geometry=compatible?Json::Value(s.mGeometryData.get()):Json::Value(Json::Value::NullValue);
+    auto version=compatible?s.mGeometryDataMinEngineVersion.get():MinEngineVersion::fromString("1.8.0");
+    auto const& uuid=player.getUuid();
+    // Distinct IDs avoid sharing skin resources with the local player or
+    // with a remote player whose original cape/geometry differs.
+    auto id=snap.id+"_"+std::to_string(uuid.a)+"_"+std::to_string(uuid.b);
+    auto const& cape=s.mCapeImage.get();
+    auto dim=static_cast<ushort>(snap.image->mWidth);
+    auto replacement=std::make_unique<SerializedSkinRef>(
+        id,patch,*snap.image,dim,dim,cape,static_cast<ushort>(cape.mWidth),static_cast<ushort>(cape.mHeight),
+        std::move(geometry),version,compatible?s.mAnimationData.get():std::string{},s.mCapeId.get(),
+        true,false,false,s.mIsPersonaCapeOnClassicSkin,false,true);
+    replacement->setArmSize(arm);
+    replacement->setId(id);replacement->setFullId(id);
+    return replacement;
+}
 LL_TYPE_STATIC_HOOK(ApplySkinHook,ll::memory::HookPriority::Normal,ClientSkinSystem,
     &ClientSkinSystem::applySkinToPlayer,void,IClientInstance& client,Player& player,SerializedSkinRef const& originalSkin){
     std::unique_ptr<SerializedSkinRef> replacement;
-    try {
-        if(enabled.load()&&isRemote(client,player)){
-            auto snapshot=getSkin();
-            if(snapshot.image){
-                auto dim=static_cast<ushort>(snapshot.image->mWidth);
-                mce::Image cape;
-                ushort zero=0;
-                replacement=std::make_unique<SerializedSkinRef>(
-                    snapshot.id,snapshot.slim?R"({"geometry":{"default":"geometry.humanoid.customSlim"}})":R"({"geometry":{"default":"geometry.humanoid.custom"}})",
-                    *snapshot.image,dim,dim,cape,zero,zero,
-                    Json::Value(Json::Value::NullValue),MinEngineVersion::fromString("1.8.0"),
-                    "","",true,false,false,false,false,true);
-                replacement->setArmSize(snapshot.slim?SharedTypes::persona::ArmSizeType::Slim:SharedTypes::persona::ArmSizeType::Wide);
-                replacement->setId(snapshot.id);
-                replacement->setFullId(snapshot.id);
-            }
+    Snapshot snap;
+    bool remote=false;
+    try{
+        remote=enabled.load()&&isRemote(client,player);
+        if(remote){
+            snap=getSkin();
+            if(snap.image)replacement=makeOverride(snap,player,originalSkin);
         }
-    } catch(...) {replacement.reset();}
+    }catch(...){replacement.reset();}
     if(replacement){
+        origin(client,player,*replacement);
+        try{
+            std::lock_guard lock(appliedMutex);
+            applied.insert_or_assign(player.getUuid(),Seen{&player,snap.id});
+        }catch(...){}
         if(!loggedApply.exchange(true)){
             if(auto self=ll::mod::NativeMod::current())self->getLogger().info("PlayerSkinOverride: applying local PNG to remote player");
         }
-        origin(client,player,*replacement);
-    }else origin(client,player,originalSkin);
+    }else{
+        origin(client,player,originalSkin);
+        if(remote){
+            try{
+                // A call containing our own previously-applied data is not
+                // proof of a successful vanilla restore.
+                if(!ours(originalSkin)){
+                    std::lock_guard lock(appliedMutex);
+                    applied.erase(player.getUuid());
+                }
+            }catch(...){}
+        }
+    }
 }
-// Rescan remote actors on the client tick, never from a background thread.
-// Keep only identity/address tokens, not actor references. Read original skins
-// from the unmodified player list so disabling can restore vanilla appearance.
+// Scan only on the client tick. Never retain an actor pointer for later
+// dereference; identity/address tokens are compared only against live actors.
 LL_TYPE_STATIC_HOOK(SkinTickHook,ll::memory::HookPriority::Normal,ClientSkinSystem,
     &ClientSkinSystem::tick,void,IClientInstance& client){
     origin(client);
@@ -146,26 +185,46 @@ LL_TYPE_STATIC_HOOK(SkinTickHook,ll::memory::HookPriority::Normal,ClientSkinSyst
     try{
         std::lock_guard lock(refreshMutex);
         auto* level=client.getLevel();
-        if(level!=previousLevel){seen.clear();previousLevel=level;nextRefresh={};}
-        if(!level||!client.isWorldActive()||!client.getLocalPlayer()){seen.clear();previousLevel=nullptr;return;}
-        auto now=Clock::now();if(now<nextRefresh)return;nextRefresh=now+std::chrono::seconds(1);
+        if(level!=previousLevel){
+            seen.clear();previousLevel=level;nextRefresh={};
+            // The apply hook may already have handled players in this new world.
+            // Compare their live identities on the scan rather than clearing them.
+        }
+        if(!level||!client.isWorldActive()||!client.getLocalPlayer()){
+            seen.clear();previousLevel=nullptr;
+            std::lock_guard state(appliedMutex);applied.clear();return;
+        }
+        auto now=Clock::now();if(now<nextRefresh)return;nextRefresh=now+std::chrono::milliseconds(250);
         auto snapshot=getSkin();
         std::unordered_map<mce::UUID,Seen> current;
         auto const& list=level->getPlayerList();
         level->forEachPlayer(std::function<bool(Player&)>{[&](Player& player){
             if(!isRemote(client,player))return true;
-            auto uuid=player.getUuid();auto old=seen.find(uuid);
-            auto entry=list.find(uuid);
-            if(entry==list.end())return true;
-            bool changed=old==seen.end()||old->second.address!=&player||old->second.revision!=snapshot.id;
-            if(changed&&(snapshot.image||(old!=seen.end()&&!old->second.revision.empty()))){
-                ClientSkinSystem::applySkinToPlayer(client,player,entry->second.mSkin.get());
+            auto uuid=player.getUuid();
+            std::string appliedRevision;
+            {
+                std::lock_guard state(appliedMutex);
+                auto it=applied.find(uuid);
+                if(it!=applied.end()&&it->second.address==&player)appliedRevision=it->second.revision;
             }
-            current.emplace(uuid,Seen{&player,snapshot.id});
+            current.emplace(uuid,Seen{&player,appliedRevision});
+            if(!needsRefresh(appliedRevision,snapshot.id))return true;
+            auto entry=list.find(uuid);
+            if(entry==list.end()||ours(entry->second.mSkin.get()))return true;
+            ClientSkinSystem::applySkinToPlayer(client,player,entry->second.mSkin.get());
             return true;
         }});
+        // Drop disconnected players and stale actor addresses.
+        {
+            std::lock_guard state(appliedMutex);
+            for(auto it=applied.begin();it!=applied.end();){
+                auto live=current.find(it->first);
+                if(live==current.end()||live->second.address!=it->second.address)it=applied.erase(it);
+                else ++it;
+            }
+        }
         seen.swap(current);
-    }catch(...){/* fail open; native tick has already completed */}
+    }catch(...){/* native tick already completed */}
 }
 }
 class Mod {
@@ -190,14 +249,19 @@ public:
         installed=ApplySkinHook::hook(true)==0;
         tickInstalled=installed&&SkinTickHook::hook(true)==0;
         enabled=installed;
-        if(installed&&!tickInstalled)self.getLogger().warn("PlayerSkinOverride: live refresh hook unavailable; using skin application hook only");
+        if(installed&&!tickInstalled){
+            self.getLogger().error("PlayerSkinOverride: live refresh hook unavailable; disabling to avoid an override that cannot be restored in real time");
+            enabled=false;
+            if(ApplySkinHook::unhook(true))installed=false;
+            return false;
+        }
         if(!installed)self.getLogger().error("PlayerSkinOverride: skin hook could not be installed");
         return installed;
     }
     bool disable(){
         enabled=false;
         if(tickInstalled){if(!SkinTickHook::unhook(true))return false;tickInstalled=false;}
-        {std::lock_guard lock(refreshMutex);seen.clear();previousLevel=nullptr;nextRefresh={};}
+        {std::lock_guard lock(refreshMutex);seen.clear();previousLevel=nullptr;nextRefresh={};std::lock_guard state(appliedMutex);applied.clear();}
         if(installed){if(!ApplySkinHook::unhook(true))return false;installed=false;}
         std::lock_guard lock(cacheMutex);cached.reset();attempted=false;nextCheck={};loggedApply=false;
         return true;

@@ -17,7 +17,8 @@
             "options": [
               {
                 "key": "enabled",
-                "label": "Override other players"
+                "label": "Enable Player Skin Override",
+                "description": "ON replaces other players only. OFF restores their server-supplied skins during gameplay, without restarting. Your own skin is always excluded."
               },
               {
                 "key": "armModel",
@@ -31,7 +32,8 @@
                     "value": "slim",
                     "label": "Slim"
                   }
-                ]
+                ],
+                "description": "Select the arm width of the local PNG. Compatible standard geometry and animation metadata are retained; changing arm width can require a model rebuild."
               }
             ]
           }

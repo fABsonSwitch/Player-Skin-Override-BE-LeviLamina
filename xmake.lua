@@ -1,5 +1,5 @@
 set_project("PlayerSkinOverride")
-set_version("0.2.0")
+set_version("0.3.0")
 add_rules("mode.debug", "mode.release")
 add_repositories("levimc-repo https://github.com/LiteLDev/xmake-repo.git")
 option("target_type")
